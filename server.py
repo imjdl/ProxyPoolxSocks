@@ -2,7 +2,7 @@
 
 from socketserver import StreamRequestHandler as Tcp
 from config import *
-import select
+import selectors
 import socket
 import struct
 import socks
@@ -171,25 +171,37 @@ class DYProxy(Tcp):
 
 
     def ExchangeData(self, client, remote):
-        """ 
-        交换数据 
         """
-        while True:
-            # 等待数据
-            try:
-                rs, ws, es = select.select([client, remote], [], [])
-                if client in rs:
-                    data = client.recv(4096)
-                    if remote.send(data) <= 0:
-                        break
-                if remote in rs:
-                    data = remote.recv(4096)
-                    if client.send(data) <= 0:
-                        break
-            except Exception as err:
-                print(f'{blue}[{self.time}][Client]{red} [-] 客户端:  {self.client_address}  发生错误: {err}{end}')
-                self.logdata(f'[-] 客户端:  {self.client_address}  发生错误: {err}')
-                pass
+        交换数据
+        使用 selectors 模块替代 select，支持高并发（无 fd 1024 限制）
+        """
+        sel = selectors.DefaultSelector()
+        try:
+            sel.register(client, selectors.EVENT_READ, 'client')
+            sel.register(remote, selectors.EVENT_READ, 'remote')
+
+            while True:
+                # 等待数据
+                try:
+                    events = sel.select(timeout=60)  # 60秒超时
+                    if not events:
+                        break  # 超时，退出循环
+
+                    for key, _ in events:
+                        if key.data == 'client':
+                            data = client.recv(4096)
+                            if not data or remote.send(data) <= 0:
+                                return
+                        elif key.data == 'remote':
+                            data = remote.recv(4096)
+                            if not data or client.send(data) <= 0:
+                                return
+                except Exception as err:
+                    print(f'{blue}[{self.time}][Client]{red} [-] 客户端:  {self.client_address}  发生错误: {err}{end}')
+                    self.logdata(f'[-] 客户端:  {self.client_address}  发生错误: {err}')
+                    break
+        finally:
+            sel.close()
     
     def logdata(self,data):
         global Record
